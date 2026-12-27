@@ -84,10 +84,11 @@ def fuse_modules(model_adapter: ModelAdapter) -> None:
     head = model_adapter.get_lm_head()
     head.weight = Parameter(head.weight.clone())
 
-    # We add the mean subtraction to the first embeddings
-    for W in model_adapter.get_embeddings():
-        W_ = W.weight.data.double()
-        W.weight.data = (W_ - W_.mean(dim=-1, keepdim=True)).to(W.weight.data.dtype)
+    # Only LayerNorm subtracts the mean. RMSNorm needs the original embeddings.
+    if model_adapter.should_bake_mean_into_linear:
+        for W in model_adapter.get_embeddings():
+            W_ = W.weight.data.double()
+            W.weight.data = (W_ - W_.mean(dim=-1, keepdim=True)).to(W.weight.data.dtype)
 
     layers = model_adapter.get_layers()
 

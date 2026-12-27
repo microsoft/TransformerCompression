@@ -6,13 +6,15 @@ from inspect import get_annotations
 from typing import Any, Protocol, runtime_checkable
 
 import pytest
+import torch
 from torch import Tensor
-from torch.nn import Module, Parameter
+from torch.nn import LayerNorm, Module, Parameter
 from transformers.models.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
 from transformers.models.opt.modeling_opt import OPTConfig, OPTForCausalLM
 from transformers.models.phi3.modeling_phi3 import Phi3Config, Phi3ForCausalLM
 from transformers.models.phi.modeling_phi import PhiConfig, PhiForCausalLM
 
+from slicegpt import layernorm_fusion
 from slicegpt.adapters.llama_adapter import LlamaModelAdapter
 from slicegpt.adapters.opt_adapter import OPTModelAdapter
 from slicegpt.adapters.phi2_adapter import Phi2ModelAdapter
@@ -92,6 +94,24 @@ class ModelAdapterTestBase(ABC):
         for i, emb in enumerate(model_adapter.get_embeddings()):
             assert isinstance(emb, Module), f"Embeddings element {i} is not a torch module"
             _validate_protocol_attr(emb, HasWeight, f"Embeddings element {i} is invalid")
+
+    @torch.no_grad()
+    def test_fusion_centers_only_layernorm_embeddings(self, model_adapter: ModelAdapter) -> None:
+        """Check token and position embeddings against the original normalization type."""
+        layernorm_fusion.replace_layers(model_adapter)
+        uses_layernorm = isinstance(model_adapter.get_pre_head_layernorm(), LayerNorm)
+        expected = []
+        for embedding in model_adapter.get_embeddings():
+            # Give every row a nonzero mean, including padding and positional embeddings.
+            weight = embedding.weight
+            weight.fill_(1.0)
+            weight[:, 0] = 2.0
+            expected.append(weight - weight.mean(dim=-1, keepdim=True) if uses_layernorm else weight.clone())
+
+        layernorm_fusion.fuse_modules(model_adapter)
+
+        for embedding, reference in zip(model_adapter.get_embeddings(), expected, strict=True):
+            torch.testing.assert_close(embedding.weight, reference)
 
     def test_can_set_use_cache(self, model_adapter: ModelAdapter) -> None:
         old_use_cache = model_adapter.use_cache
